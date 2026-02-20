@@ -7,6 +7,7 @@ is never used when testing data-processing tools.
 
 import argparse
 import csv
+import random
 import sys
 from collections import OrderedDict
 
@@ -46,6 +47,13 @@ AWARD_TYPES = [
     "TEACH Grant",
 ]
 
+DUPLICATE_TYPE_WEIGHTS = OrderedDict([
+    ("exact_email", 0.30),
+    ("near_email", 0.30),
+    ("shared_phone", 0.20),
+    ("shared_address", 0.20),
+])
+
 
 def parse_args():
     parser = argparse.ArgumentParser(
@@ -68,6 +76,12 @@ def parse_args():
         type=int,
         default=None,
         help="Random seed for reproducible output",
+    )
+    parser.add_argument(
+        "-d", "--duplicate-clusters",
+        type=int,
+        default=0,
+        help="Number of duplicate/suspicious student clusters to inject (default: 0)",
     )
     return parser.parse_args()
 
@@ -124,6 +138,50 @@ def generate_mailing_addresses(fake):
     return fields
 
 
+def mutate_email(fake, email):
+    """Return a near-duplicate of *email* that is visually similar but distinct."""
+    local, domain = email.split("@")
+    strategy = fake.random_element(elements=OrderedDict([
+        ("insert_digits", 0.25),
+        ("add_suffix", 0.25),
+        ("dot_variation", 0.20),
+        ("swap_parts", 0.15),
+        ("typo_domain", 0.15),
+    ]))
+
+    if strategy == "insert_digits":
+        digits = str(fake.random_int(min=1, max=999))
+        pos = max(1, len(local) // 2)
+        local = local[:pos] + digits + local[pos:]
+
+    elif strategy == "add_suffix":
+        local = local + str(fake.random_int(min=1, max=99))
+
+    elif strategy == "dot_variation":
+        if "." in local:
+            local = local.replace(".", "", 1)
+        elif len(local) > 2:
+            pos = max(1, len(local) // 2)
+            local = local[:pos] + "." + local[pos:]
+
+    elif strategy == "swap_parts":
+        if "." in local:
+            parts = local.split(".", 1)
+            local = parts[1] + "." + parts[0]
+        else:
+            local = local + str(fake.random_int(min=1, max=99))
+
+    elif strategy == "typo_domain":
+        typos = {
+            "gmail.com": "gmial.com",
+            "yahoo.com": "yaho.com",
+            "hotmail.com": "hotmal.com",
+        }
+        domain = typos.get(domain, domain.replace(".", "", 1) if domain.count(".") > 1 else "typo" + domain)
+
+    return f"{local}@{domain}"
+
+
 def generate_student(fake):
     """Generate a single synthetic student record as a dict."""
     if fake.boolean(chance_of_getting_true=80):
@@ -172,20 +230,84 @@ def generate_student(fake):
     }
 
 
+def make_duplicate(fake, source, dup_type):
+    """Generate a new student that shares data with *source* based on *dup_type*."""
+    dup = generate_student(fake)
+
+    if dup_type == "exact_email":
+        dup["email_1"] = source["email_1"]
+
+    elif dup_type == "near_email":
+        if source["email_1"]:
+            dup["email_1"] = mutate_email(fake, source["email_1"])
+
+    elif dup_type == "shared_phone":
+        dup["phone_1"] = source["phone_1"]
+
+    elif dup_type == "shared_address":
+        if fake.boolean():
+            # Copy into preferred address
+            dup["Preferred Address"] = source["Preferred Address"]
+            dup["Preferred City"] = source["Preferred City"]
+            dup["Preferred State"] = source["Preferred State"]
+            dup["Preferred Zip"] = source["Preferred Zip"]
+        else:
+            # Copy into first mailing address slot
+            dup["Mailing Address_1"] = source["Preferred Address"]
+            dup["Mailing City_1"] = source["Preferred City"]
+            dup["Mailing State_1"] = source["Preferred State"]
+            dup["Mailing Zip Code_1"] = source["Preferred Zip"]
+
+    return dup
+
+
+def generate_duplicate_clusters(fake, students, num_clusters):
+    """Create *num_clusters* groups of duplicate students based on existing records."""
+    duplicates = []
+    sources = [fake.random_element(elements=students) for _ in range(num_clusters)]
+
+    for source in sources:
+        dup_type = fake.random_element(elements=DUPLICATE_TYPE_WEIGHTS)
+        # 80% chance of 1 duplicate, 20% chance of 2
+        count = 2 if fake.boolean(chance_of_getting_true=20) else 1
+        for _ in range(count):
+            duplicates.append(make_duplicate(fake, source, dup_type))
+
+    return duplicates
+
+
 def main():
     args = parse_args()
     fake = Faker()
 
     if args.seed is not None:
         Faker.seed(args.seed)
+        random.seed(args.seed)
+
+    students = [generate_student(fake) for _ in range(args.num_rows)]
+
+    if args.duplicate_clusters > 0:
+        duplicates = generate_duplicate_clusters(
+            fake, students, args.duplicate_clusters
+        )
+        students.extend(duplicates)
+        random.shuffle(students)
 
     with open(args.output, "w", newline="") as csvfile:
         writer = csv.DictWriter(csvfile, fieldnames=HEADERS)
         writer.writeheader()
-        for _ in range(args.num_rows):
-            writer.writerow(generate_student(fake))
+        for student in students:
+            writer.writerow(student)
 
-    print(f"Generated {args.num_rows} student records in {args.output}")
+    num_dupes = len(students) - args.num_rows
+    if num_dupes:
+        print(
+            f"Generated {len(students)} student records "
+            f"({args.num_rows} normal, {num_dupes} duplicates) "
+            f"in {args.output}"
+        )
+    else:
+        print(f"Generated {args.num_rows} student records in {args.output}")
 
 
 if __name__ == "__main__":
