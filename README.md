@@ -23,6 +23,9 @@ python generate_students.py -n 500 -o test_data.csv
 
 # Generate reproducible output with a seed
 python generate_students.py -n 200 -s 42 -o reproducible.csv
+
+# Inject 10 clusters of duplicate/suspicious students among 100 normal ones
+python generate_students.py -n 100 -d 10 -o suspicious.csv
 ```
 
 ### Options
@@ -32,6 +35,20 @@ python generate_students.py -n 200 -s 42 -o reproducible.csv
 | `-n`, `--num-rows` | Number of student records to generate | 100 |
 | `-o`, `--output` | Output CSV file path | `students.csv` |
 | `-s`, `--seed` | Random seed for reproducible output | None |
+| `-d`, `--duplicate-clusters` | Number of duplicate/suspicious student clusters to inject | 0 |
+
+### Duplicate / Suspicious Data
+
+When `-d` is used, the generator creates clusters of students that share data with
+existing records. Each cluster randomly uses one of these duplicate strategies:
+
+- **Exact email**: two students share the same email address
+- **Near email**: two students have visually similar emails (e.g. `johnsmith@gmail.com` vs `john123smith@gmail.com`)
+- **Shared phone**: two students share the same phone number
+- **Shared address**: two students share a preferred or mailing address
+
+Duplicate records are shuffled among normal records so they are not grouped together.
+The total row count is additive: `-n 100 -d 10` produces ~110–120 rows.
 
 ### Output Format
 
